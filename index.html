@@ -159,7 +159,7 @@
    ✏️  LA SEULE PARTIE À MODIFIER  — tout le reste de la page se calcule tout seul
    --------------------------------------------------------------------------
    • Nouveau match au calendrier  → ajoutez une ligne dans MATCHS
-   • Match joué                   → ajoutez score:"nos points-leurs points"
+   • Match joué                   → ajoutez score:"nos points-leurs points" (ou resultat:"D" tant que le score n'est pas connu)
    • Échange entre familles       → ajoutez-le dans ECHANGES (la rotation continue normalement après)
    • Besoin d'une place en voiture → places:[...] sur le match
    ========================================================================== */
@@ -178,7 +178,7 @@ const EQUIPE = {
       ["Basket Union Haut Lyonnais",             5, 5, 0, 5, 123, 503],
     ] },
   pageOfficielle: "https://www.villeurbannesharks.fr/equipes/u15f3-2026-27/",
-  majLe: "2026-11-02",
+  majLe: "2026-11-09",
   regleDepuis: "2026-10-09"   // à partir de cette date : tour passé à la suivante si absente/empêchée, jamais maillots + goûter le même match
 };
 
@@ -187,6 +187,9 @@ const MAILLOTS = ["Meagan","Mila","Elaa","Khalissa","Ritej","Nafissatou","Aminat
 
 // Binômes goûter (matchs à DOMICILE uniquement)
 const GOUTER = [["Meagan","Nafissatou"],["Emma","Lionida"],["Mila","Khalissa"],["Elaa","Ritej"],["Aminata","Sabrine"],["Jenna","Ryem"]];
+
+// Goûter assuré seule pour le binôme : compté double → dispensée au prochain tour du binôme, l'autre famille le fait
+const GOUTER_DOUBLE = [ { date:"2026-11-07", joueuse:"Mila", binome:"Khalissa" } ];
 
 // Calendrier  (date AAAA-MM-JJ · dom:true = à domicile · score = nous-eux)
 // places : qui a besoin d'une place — à mettre à jour chaque semaine selon les réponses au sondage WhatsApp
@@ -198,10 +201,11 @@ const MATCHS = [
   { date:"2026-10-17", heure:"13:00", adv:"Lyon SO Basket Territoire / St Genis Oullins Ste Foy 4", dom:false, score:"25-106" },
   // ---- Phase 2 : DFU15-2-P2 Poule B ----
   { date:"2026-11-07", heure:"15:15", adv:"Lyon SO Basket Territoire / St Genis Oullins Ste Foy 4", dom:true,
-    note:"🏀 Reprise ! Premier match de la phase 2, à la maison." },
+    resultat:"D" },
   { date:"2026-11-14", heure:"16:30", adv:"AL Gerland Mouche Lyon 2",   dom:false,
-    adresse:"64 rue Victor Lagrange, 69007 Lyon",
-    trajet:"≈ 8 km, 20 min en voiture · accessible en métro B direct depuis Charpennes" },
+    note:"⚠️ Mercredi 11/11 férié : pas d'entraînement. Présence importante à l'entraînement de mardi 10/11. 💪 Venez nombreux encourager les filles à Gerland !",
+    adresse:"Gymnase Victor Lagrange, 64 rue Victor Lagrange, 69007 Lyon",
+    trajet:"≈ 8 km, 20 min en voiture · covoiturage conseillé · pour celles qui y vont seules : métro B direct depuis Charpennes, descendre à Jean Macé, puis environ 5 min à pied" },
   { date:"2026-11-21", heure:"15:15", adv:"Voltaire Lyon Basket",       dom:true },
   { date:"2026-12-06", heure:"08:45", adv:"Vaulx-en-Velin Basket Club", dom:false,
     adresse:"5 allée du Stade, 69120 Vaulx-en-Velin",
@@ -284,6 +288,7 @@ const EN_LIGNE = {
       <span class="tag">🍎 Goûter — matchs à domicile</span>
       <p class="meta" style="margin:8px 0 0">Un binôme par match à domicile, pour <b>les deux équipes</b> (jusqu'à 24 joueuses).</p>
       <div class="trail" id="trailG"></div>
+      <p class="meta" style="margin:10px 0 0">Mila a assuré le goûter du 7/11 pour le binôme : son tour est compté double. Au prochain passage du binôme, Khalissa s'en occupe et Mila est dispensée.</p>
     </div>
     <div class="card" id="tableCard">
       <span class="tag">📋 Table de marque</span>
@@ -405,23 +410,40 @@ const EN_LIGNE = {
   matchs.forEach((m, k) => {
     m.past = m.date < today; m.next_ = matchs[k+1];
     if (m.score){ const [a,b]=m.score.split('-').map(Number); m.win = a>b; }
+    else if (m.resultat){ m.win = m.resultat==='V'; }
   });
   const upcoming = matchs.filter(m=>!m.past), past = matchs.filter(m=>m.past);
   const next = upcoming[0];
   let QM = [], QG = [];   // queues left after the known calendar (for "Ensuite")
   const isFlag = (d,n,type) => { const x = latest(d,n,type); return !!(x && (type==='presence' ? x.valeur==='non' : x.valeur==='oui')); };
+  let GD = [];
+  // Nouveau tour de goûter : une famille qui a déjà fait double est retirée une fois de son binôme
+  function cycleG(credits, apres, consommer){
+    const dispo = credits.filter(c=>c.reste>0 && c.date<apres).map(c=>({...c, ref:c}));
+    return GOUTER.map(p=>p.filter(n=>{
+      const c = dispo.find(x=>x.joueuse===n && x.reste>0);
+      if (!c) return true;
+      c.reste--; if (consommer) c.ref.reste--;
+      return false;
+    })).filter(p=>p.length);
+  }
   function computeRotation(){
     let qM = [], qG = [];
+    GD = GOUTER_DOUBLE.map(c=>({...c, reste:1}));
+    let dateCourante = '';
+    const refillG = () => cycleG(GD, dateCourante, true);
     const pick = (q, src, bad) => {
-      if (!q.length) q.push(...src);
+      const more = () => typeof src==='function' ? src() : src;
+      if (!q.length) q.push(...more());
       let i = q.findIndex(x=>!bad(x));
-      if (i < 0) { q.push(...src); i = q.findIndex(x=>!bad(x)); }
+      if (i < 0) { q.push(...more()); i = q.findIndex(x=>!bad(x)); }
       if (i < 0) i = 0;
       const skipped = q.slice(0, i);
       return { who: q.splice(i,1)[0], skipped };
     };
     matchs.forEach(m=>{
       const rule = m.date >= REGLE_DEPUIS;
+      dateCourante = m.date;
       const ex = ECHANGES[m.date] || {};
       const why = (n, kind) => !rule ? '' : isFlag(m.date,n,'presence') ? 'absente' : isFlag(m.date,n,'echange_'+kind) ? 'empêchée' : '';
       m.skips = [];
@@ -429,7 +451,7 @@ const EN_LIGNE = {
       if (m.dom){
         if (ex.gouter) { m.gouter = ex.gouter.slice(); const i = qG.findIndex(p=>p.join()===ex.gouter.join()); if (i>=0) qG.splice(i,1); }
         else {
-          const r = pick(qG, GOUTER.map(p=>p.slice()), p => p.some(n=>why(n,'gouter')));
+          const r = pick(qG, refillG, p => p.some(n=>why(n,'gouter')));
           m.gouter = r.who;
           r.skipped.forEach(p=>{ const n=p.find(x=>why(x,'gouter')); m.skips.push({kind:'gouter', who:p.join(' & '), why:why(n,'gouter')}); });
         }
@@ -441,6 +463,8 @@ const EN_LIGNE = {
         m.maillots = r.who;
         r.skipped.forEach(n=> m.skips.push({kind:'maillots', who:n, why: bad(n)==='goûter' ? 'déjà au goûter' : bad(n)}));
       }
+      const dbl = GOUTER_DOUBLE.find(c=>c.date===m.date);
+      if (dbl && m.gouter){ m.gouterBinome = m.gouter; m.gouter = [dbl.joueuse]; }
     });
     QM = qM; QG = qG;
   }
@@ -471,7 +495,8 @@ const EN_LIGNE = {
   document.addEventListener('keydown',e=>{ if(e.key==='Escape') $('lightbox').classList.remove('on'); });
   $('maj').textContent = 'Mis à jour le ' + long(EQUIPE.majLe);
   $('officiel').href = EQUIPE.pageOfficielle;
-  const w = past.filter(m=>m.score&&m.win).length, l = past.filter(m=>m.score&&!m.win).length;
+  const pastCl = past.filter(m=>m.date<=EQUIPE.classement.majLe);
+  const w = pastCl.filter(m=>(m.score||m.resultat)&&m.win).length, l = pastCl.filter(m=>(m.score||m.resultat)&&!m.win).length;
   const pf = past.reduce((s,m)=>s+(m.score?+m.score.split('-')[0]:0),0), pa = past.reduce((s,m)=>s+(m.score?+m.score.split('-')[1]:0),0);
   $('clTitle').textContent = 'Classement — ' + EQUIPE.classement.poule;
   $('standing').innerHTML = `<div class="pos">${EQUIPE.classement.position}<sup style="font-size:14px">e</sup></div><div class="d">${EQUIPE.classement.points} pts · ${w} victoire${w>1?'s':''}, ${l} défaite${l>1?'s':''}<br>${pf} pts marqués / ${pa} encaissés</div>`;
@@ -581,11 +606,11 @@ const EN_LIGNE = {
     return h + `</div>`;
   }
   function matchCard(m){
-    const res = m.score ? `<span class="result ${m.win?'w':'l'}">${m.win?'V':'D'} ${esc(m.score)}</span>` : `<span class="loc ${m.dom?'home':'away'}">${m.dom?'Domicile':'Extérieur'}</span>`;
+    const res = (m.score||m.resultat) ? `<span class="result ${m.win?'w':'l'}">${m.win?'V':'D'}${m.score?' '+esc(m.score):''}</span>` : `<span class="loc ${m.dom?'home':'away'}">${m.dom?'Domicile':'Extérieur'}</span>`;
     return `<div class="card match ${m.past?'past':''} ${m===next?'next':''}">
       <div class="date"><div class="d">${fmt(m.date,{day:'numeric'})}</div><div class="m">${fmt(m.date,{month:'short'}).replace('.','')}</div></div>
       <div>${m.note&&!m.past?`<div class="note-card">${esc(m.note)}</div>`:''}<div class="opp-name">vs ${esc(m.adv)}</div>
-        <div class="meta">${esc(fmt(m.date,{weekday:'long'}))}${m.heure?' · '+esc(H(m.heure)):''}${m.score?' · '+(m.dom?'domicile':'extérieur'):''}</div>
+        <div class="meta">${esc(fmt(m.date,{weekday:'long'}))}${m.heure?' · '+esc(H(m.heure)):''}${(m.score||m.resultat)?' · '+(m.dom?'domicile':'extérieur'):''}</div>
         ${!m.past&&m.adresse?`<div class="meta" style="margin-top:4px">${addrHTML(m)}</div>`:''}
         ${!m.past&&tripOf(m)?`<div class="meta" style="margin-top:4px">${esc(tripOf(m))}</div>`:''}
         <div class="duties">${duty('👕',m.maillots)}${m.gouter?duty('🍎',m.gouter):''}${m.table.length?duty('📋',m.table):''}</div>
@@ -602,7 +627,7 @@ const EN_LIGNE = {
     }).join('');
     const nextHome = upcoming.find(m=>m.dom);
     const nextG = nextHome ? nextHome.gouter : (QG[0] || GOUTER[0]);
-    const doneG = new Set(past.filter(m=>m.gouter).map(m=>m.gouter.join('+')));
+    const doneG = new Set(past.filter(m=>m.gouter).map(m=>(m.gouterBinome||m.gouter).join('+')));
     $('trailG').innerHTML = GOUTER.map(p=>{
       const k=p.join('+'); const cls = k===nextG.join('+') ? 'now' : (doneG.has(k)?'done':'');
       return `<span class="pill ${cls} ${p.includes(who())?'mine':''}">${esc(p.join(' + '))}${cls==='now'?' → prochain match à domicile':''}</span>`;
@@ -624,8 +649,9 @@ const EN_LIGNE = {
       proj.push(`👕 Maillots : dans <b>${ahead+1}</b> match${ahead?'s':''} après le ${short(matchs[matchs.length-1].date)}`);
     }
     if (!items.some(i=>i.ico==='🍎')){
-      const pi = GOUTER.findIndex(p=>p.includes(n));
-      if (pi>=0){ const ahead=[...QG, ...GOUTER].findIndex(p=>p.includes(n)); proj.push(`🍎 Goûter : au <b>${ahead+1}<sup>e</sup></b> prochain match à domicile (avec ${GOUTER[pi].filter(x=>x!==n).join(' & ')})`); }
+      const futur = [...QG, ...cycleG(GD, '9999', false), ...GOUTER];
+      const ahead = futur.findIndex(p=>p.includes(n));
+      if (ahead>=0){ const avec = futur[ahead].filter(x=>x!==n); proj.push(`🍎 Goûter : au <b>${ahead+1}<sup>e</sup></b> prochain match à domicile${avec.length?` (avec ${avec.join(' & ')})`:''}`); }
     }
     box.innerHTML =
       (todo.length?`<a class="mission soon" href="#calendrier" style="text-decoration:none;color:inherit"><span class="ico">✋</span><div><b>${todo.length} match${todo.length>1?'s':''} sans réponse</b><span class="meta">Dites si ${esc(n)} sera présente : ${todo.map(m=>short(m.date)).join(', ')}</span></div></a>`:'')
